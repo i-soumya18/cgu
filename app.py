@@ -28,6 +28,12 @@ _IMAGE_DIR = os.path.join(_BASE_DIR, "ImageDetection")
 _VIDEO_DIR = os.path.join(_BASE_DIR, "VideoDetection")
 _AUDIO_DIR = os.path.join(_BASE_DIR, "AudioDetection")
 
+# ── Download model weights if missing ─────────────────────────────────────────
+if _BASE_DIR not in sys.path:
+    sys.path.insert(0, _BASE_DIR)
+from download_models import ensure_all_models
+ensure_all_models()
+
 # Order matters: ImageDetection first
 if _IMAGE_DIR not in sys.path:
     sys.path.insert(0, _IMAGE_DIR)
@@ -42,24 +48,35 @@ import trainer
 
 # Load video models at startup
 import importlib.util
-_models_path = os.path.join(_VIDEO_DIR, 'models.py')
-_spec = importlib.util.spec_from_file_location('video_models', _models_path)
-_video_models = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_video_models)
-_video_models.GenConViTDetector()  # Initialize singleton
+_video_predict = None
+_video_load_error = None
+try:
+    _models_path = os.path.join(_VIDEO_DIR, 'models.py')
+    _spec = importlib.util.spec_from_file_location('video_models', _models_path)
+    _video_models = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_video_models)
+    _video_models.GenConViTDetector()  # Initialize singleton
 
-video_inference_path = os.path.join(_VIDEO_DIR, "inference.py")
-spec = importlib.util.spec_from_file_location("video_inference", video_inference_path)
-video_module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(video_module)
-_video_predict = video_module.predict_video
+    video_inference_path = os.path.join(_VIDEO_DIR, "inference.py")
+    spec = importlib.util.spec_from_file_location("video_inference", video_inference_path)
+    video_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(video_module)
+    _video_predict = video_module.predict_video
+except Exception as _ve:
+    _video_load_error = str(_ve)
+    print(f"[app.py] ⚠️  Video models failed to load: {_ve}", flush=True)
 
-# Load audio inference
-audio_inference_path = os.path.join(_AUDIO_DIR, "inference.py")
-spec = importlib.util.spec_from_file_location("audio_inference", audio_inference_path)
-audio_module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(audio_module)
-_audio_analyze = audio_module.analyze_audio
+_audio_analyze = None
+_audio_load_error = None
+try:
+    audio_inference_path = os.path.join(_AUDIO_DIR, "inference.py")
+    spec = importlib.util.spec_from_file_location("audio_inference", audio_inference_path)
+    audio_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audio_module)
+    _audio_analyze = audio_module.analyze_audio
+except Exception as _ae:
+    _audio_load_error = str(_ae)
+    print(f"[app.py] ⚠️  Audio models failed to load: {_ae}", flush=True)
 
 # Pre-populate replay buffer from previously saved corrections on disk
 feedback_store.load_buffer_from_disk()
@@ -313,7 +330,8 @@ with gr.Blocks(title="Ensemble Deepfake Detector") as demo:
             def analyze_video(video_path):
                 if video_path is None:
                     return "⚠️ No video uploaded.", []
-                
+                if _video_predict is None:
+                    return f"❌ **Video models not available:** {_video_load_error}", []
                 try:
                     label, confidence, score = _video_predict(video_path)
                     
@@ -388,7 +406,8 @@ with gr.Blocks(title="Ensemble Deepfake Detector") as demo:
             def analyze_audio(audio_path):
                 if audio_path is None:
                     return "⚠️ No audio uploaded.", {}
-                
+                if _audio_analyze is None:
+                    return f"❌ **Audio models not available:** {_audio_load_error}", {}
                 try:
                     result = _audio_analyze(audio_path)
                     
@@ -454,4 +473,4 @@ with gr.Blocks(title="Ensemble Deepfake Detector") as demo:
             )
 
 if __name__ == "__main__":
-    demo.launch()
+    demo.launch(server_name="0.0.0.0")
